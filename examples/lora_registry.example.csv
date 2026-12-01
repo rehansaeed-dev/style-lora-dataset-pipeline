@@ -1,0 +1,2 @@
+styleName,description,tags,speed,average_cost,default_weight,default_inference_steps,default_guidance_scale,default_trigger_word,default_negative_prompt,base_model,userId,isPublic,inPreview,is_active,sampleImage,preferredResolutions,checkpointPath
+studioStillv1,,,,,1,30,9.5,studioStill_v1.0,"low quality, blur, watermark, text",SDXL,,,,,,1024x1024,./weights/studioStillv1.safetensors

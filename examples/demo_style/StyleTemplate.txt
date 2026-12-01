@@ -1,0 +1,1 @@
+[object] placed on [surface], photographed with [lighting].

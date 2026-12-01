@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "style-lora-dataset-pipeline"
+version = "1.0.0"
+description = "Build a style dataset from a template and a reference library, then run the trained SDXL LoRA."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "Pillow>=10",
+    "python-dotenv>=1.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+sheet = ["pandas", "openpyxl"]
+legnext = ["legnext"]
+infer = ["torch", "diffusers>=0.25", "transformers", "accelerate"]
+
+[project.scripts]
+style-pipeline = "style_pipeline.__main__:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]

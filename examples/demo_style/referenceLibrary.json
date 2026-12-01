@@ -1,0 +1,17 @@
+{
+  "object": [
+    {"id": "object_001", "text": "a red ceramic mug"},
+    {"id": "object_002", "text": "a closed blue notebook"},
+    {"id": "object_003", "text": "a green apple"}
+  ],
+  "surface": [
+    {"id": "surface_001", "text": "an oak table"},
+    {"id": "surface_002", "text": "a white shelf"},
+    {"id": "surface_003", "text": "a gray stone slab"}
+  ],
+  "lighting": [
+    {"id": "lighting_001", "text": "soft daylight"},
+    {"id": "lighting_002", "text": "a warm desk lamp"},
+    {"id": "lighting_003", "text": "cool window light"}
+  ]
+}

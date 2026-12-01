@@ -1,0 +1,9 @@
+# Image backends. Prompt building, library import, and caption files need only Python 3.10+.
+requests>=2.31
+Pillow>=10
+python-dotenv>=1.0
+
+# Optional, installed on demand:
+#   pip install pandas openpyxl          # .xlsx library sheets
+#   pip install legnext                  # Legnext image backend
+#   pip install torch diffusers transformers accelerate   # LoRA inference
