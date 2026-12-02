@@ -24,7 +24,7 @@ from style_pipeline.prompts import run as run_prompts
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="style-pipeline",
-        description="Build style prompts, generate training images, write captions, and run a style LoRA.",
+        description="Build style prompts, collect images, write captions, and evaluate a style LoRA.",
     )
     parser.add_argument("--version", action="version", version=f"style-lora-dataset-pipeline {__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -41,13 +41,16 @@ def main(argv: list[str] | None = None) -> int:
     configure_check(check)
     check.set_defaults(func=run_check)
 
-    midjourney = commands.add_parser("midjourney", help="Generate images with the Discord client and split grids.")
-    configure_midjourney(midjourney)
-    midjourney.set_defaults(func=run_midjourney)
-
-    legnext = commands.add_parser("legnext", help="Generate images with the Legnext API.")
+    legnext = commands.add_parser("legnext", help="Recommended. Generate images through the Legnext API.")
     configure_legnext(legnext)
     legnext.set_defaults(func=run_legnext)
+
+    midjourney = commands.add_parser(
+        "midjourney",
+        help="Experimental and unsupported. Automates a Discord user account.",
+    )
+    configure_midjourney(midjourney)
+    midjourney.set_defaults(func=run_midjourney)
 
     annotate = commands.add_parser("annotate", help="Write metadata.jsonl for a trainImages folder.")
     configure_annotate(annotate)

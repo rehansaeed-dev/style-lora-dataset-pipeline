@@ -43,14 +43,19 @@ def collapse_template(text: str) -> str:
 
 def load_numbered_prompts(path: Path) -> list[tuple[int, str]]:
     prompts: list[tuple[int, str]] = []
+    seen: set[int] = set()
     for line_number, raw in enumerate(read_text(path).splitlines(), start=1):
         line = raw.strip()
         if not line:
             continue
         match = NUMBERED_PROMPT.fullmatch(line)
         if not match:
-            raise ValueError(f"{path}:{line_number} must look like '1. prompt text'")
-        prompts.append((int(match.group(1)), match.group(2).strip()))
+            raise ValueError(f"{path.name} line {line_number} must look like '1. prompt text'")
+        number = int(match.group(1))
+        if number in seen:
+            raise ValueError(f"{path.name} repeats prompt id {number}")
+        seen.add(number)
+        prompts.append((number, match.group(2).strip()))
     if not prompts:
         raise ValueError(f"No prompts in {path}")
     return prompts
@@ -88,16 +93,21 @@ def pending_prompts(
     output_dir: Path,
     limit: int | None,
     overwrite: bool,
+    *,
+    manifest_path: Path | None = None,
+    default_count: int = 4,
 ) -> list[tuple[int, str]]:
-    """Skip prompts whose first cropped image is already on disk."""
-    pending = []
-    for number, text in prompts:
-        if not overwrite and (output_dir / f"prompt{number}_img0.png").exists():
-            continue
-        pending.append((number, text))
-    if limit is not None:
-        return pending[:limit]
-    return pending
+    """Skip a prompt only when every expected output is a valid image."""
+    from style_pipeline.storage import pending_prompts as select_pending
+
+    return select_pending(
+        prompts,
+        output_dir,
+        limit,
+        overwrite,
+        manifest_path=manifest_path,
+        default_count=default_count,
+    )
 
 
 def load_env_file(path: Path | None) -> None:

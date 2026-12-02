@@ -110,7 +110,8 @@ def _diversity(
         combination = tuple(sorted((slot, rng.choice(options[slot])) for slot in slots))
         seen.add(combination)
 
-    pool = [dict(combination) for combination in seen]
+    # Sort before shuffling. Iterating a set follows PYTHONHASHSEED.
+    pool = [dict(combination) for combination in sorted(seen)]
     rng.shuffle(pool)
     if not pool:
         return [_random_combination(options, slots, rng) for _ in range(num_prompts)]

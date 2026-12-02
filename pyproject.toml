@@ -4,10 +4,22 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "style-lora-dataset-pipeline"
-version = "1.0.0"
-description = "Build a style dataset from a template and a reference library, then run the trained SDXL LoRA."
+version = "0.1.0"
+description = "Reproducible dataset workflow for style LoRA evaluation on SDXL."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
+authors = [{name = "Rehan Saeed"}]
+keywords = ["lora", "sdxl", "dataset", "diffusion", "machine-learning"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "Pillow>=10",
     "python-dotenv>=1.0",
@@ -18,9 +30,23 @@ dependencies = [
 sheet = ["pandas", "openpyxl"]
 legnext = ["legnext"]
 infer = ["torch", "diffusers>=0.25", "transformers", "accelerate"]
+dev = ["ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/rehansaeed-dev/style-lora-dataset-pipeline"
+Repository = "https://github.com/rehansaeed-dev/style-lora-dataset-pipeline"
+Issues = "https://github.com/rehansaeed-dev/style-lora-dataset-pipeline/issues"
 
 [project.scripts]
 style-pipeline = "style_pipeline.__main__:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

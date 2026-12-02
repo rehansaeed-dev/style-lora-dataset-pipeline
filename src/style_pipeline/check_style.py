@@ -10,10 +10,96 @@ import argparse
 import json
 from pathlib import Path
 
-from style_pipeline.io_utils import find_named, list_images, placeholders, read_text
-from style_pipeline.library import load_library
+from style_pipeline.io_utils import (
+    find_named,
+    list_images,
+    load_numbered_prompts,
+    placeholders,
+    prompt_number,
+    read_text,
+)
+from style_pipeline.library import duplicate_library_ids, load_library
+from style_pipeline.manifest import read_jsonl
+from style_pipeline.storage import is_valid_image
 
 RAW_DIR_NAMES = ("rawImages", "raw_mages", "images")
+
+
+def _image_problems(images: list[Path], label: str) -> list[str]:
+    problems = []
+    for path in images:
+        if not is_valid_image(path):
+            problems.append(f"{label}/{path.name} is not a readable image")
+            continue
+        width, height = _image_size(path)
+        if width <= 0 or height <= 0:
+            problems.append(f"{label}/{path.name} has invalid dimensions")
+    return problems
+
+
+def _image_size(path: Path) -> tuple[int, int]:
+    from PIL import Image
+
+    with Image.open(path) as image:
+        return image.size
+
+
+def _metadata_problems(
+    style_dir: Path,
+    train_dir: Path,
+    train_images: list[Path],
+    prompt_ids: set[int],
+) -> tuple[int, list[str]]:
+    problems: list[str] = []
+    root_metadata = find_named(style_dir, "metadata.jsonl")
+    train_metadata = train_dir / "metadata.jsonl"
+    if root_metadata is not None and root_metadata.resolve() != train_metadata.resolve():
+        problems.append("metadata.jsonl must sit inside trainImages beside the images")
+    if not train_images:
+        count = 0
+        if train_metadata.is_file():
+            try:
+                count = len(read_jsonl(train_metadata))
+            except ValueError as exc:
+                problems.append(str(exc))
+        return count, problems
+    if not train_metadata.is_file():
+        problems.append("trainImages has no metadata.jsonl")
+        return 0, problems
+    try:
+        rows = read_jsonl(train_metadata)
+    except ValueError as exc:
+        return 0, problems + [str(exc)]
+
+    seen: set[str] = set()
+    named: set[str] = set()
+    for index, row in enumerate(rows, start=1):
+        file_name = row.get("file_name")
+        invalid_name = (
+            not isinstance(file_name, str)
+            or not file_name
+            or "/" in file_name
+            or "\\" in file_name
+        )
+        if invalid_name:
+            problems.append(f"metadata row {index} has an invalid file_name")
+            continue
+        if file_name in seen:
+            problems.append(f"metadata repeats {file_name}")
+        seen.add(file_name)
+        named.add(file_name)
+        text = row.get("text")
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"metadata row {index} has an empty caption")
+        number = prompt_number(file_name)
+        if prompt_ids and (number is None or number not in prompt_ids):
+            problems.append(f"{file_name} has no matching prompt id")
+    image_names = {path.name for path in train_images}
+    for name in sorted(image_names - named):
+        problems.append(f"{name} has no metadata row")
+    for name in sorted(named - image_names):
+        problems.append(f"metadata names missing image {name}")
+    return len(rows), problems
 
 
 def inspect_style(style_dir: Path) -> dict:
@@ -40,33 +126,50 @@ def inspect_style(style_dir: Path) -> dict:
     else:
         try:
             library = load_library(library_path)
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            problems.append(f"referenceLibrary.json could not be read: {exc}")
+        except (OSError, ValueError, json.JSONDecodeError):
+            problems.append("referenceLibrary.json could not be read")
 
-    for slot in template_slots:
-        if slot not in library:
-            problems.append(f"Library has no slot for [{slot}]")
-    for slot, values in library.items():
-        slots.append({"name": slot, "options": len(values)})
+    if library:
+        for slot in template_slots:
+            if slot not in library:
+                problems.append(f"Library has no slot for [{slot}]")
+        for slot, values in library.items():
+            slots.append({"name": slot, "options": len(values)})
 
+    prompt_ids: set[int] = set()
     prompt_count = 0
     if prompts_path is None:
         problems.append("prompts.txt is missing")
     else:
-        prompt_count = sum(1 for line in read_text(prompts_path).splitlines() if line.strip())
+        try:
+            loaded_prompts = load_numbered_prompts(prompts_path)
+        except ValueError as exc:
+            problems.append(str(exc))
+            loaded_prompts = []
+        prompt_count = len(loaded_prompts)
+        prompt_ids = {number for number, _text in loaded_prompts}
 
-    raw_counts = {
-        name: len(list_images(style_dir / name))
-        for name in RAW_DIR_NAMES
-        if (style_dir / name).is_dir()
-    }
+    if library:
+        try:
+            problems.extend(duplicate_library_ids(library_path))
+        except (OSError, json.JSONDecodeError):
+            problems.append("referenceLibrary.json is not valid JSON")
+
+    raw_counts = {}
+    for name in RAW_DIR_NAMES:
+        folder = style_dir / name
+        if not folder.is_dir():
+            continue
+        images = list_images(folder)
+        raw_counts[name] = len(images)
+        problems.extend(_image_problems(images, name))
+
     train_dir = style_dir / "trainImages"
-    train_count = len(list_images(train_dir)) if train_dir.is_dir() else 0
-
-    metadata_path = find_named(style_dir, "metadata.jsonl")
-    metadata_count = 0
-    if metadata_path is not None:
-        metadata_count = sum(1 for line in read_text(metadata_path).splitlines() if line.strip())
+    train_images = list_images(train_dir) if train_dir.is_dir() else []
+    train_count = len(train_images)
+    problems.extend(_image_problems(train_images, "trainImages"))
+    metadata_count, metadata_problems = _metadata_problems(style_dir, train_dir, train_images, prompt_ids)
+    problems.extend(metadata_problems)
 
     return {
         "problems": problems,
@@ -99,7 +202,7 @@ def format_report(style_dir: Path, report: dict) -> str:
         lines.append("Problems:")
         lines.extend(f"- {problem}" for problem in report["problems"])
     else:
-        lines.append("Required text files are present.")
+        lines.append("No problems found.")
     return "\n".join(lines)
 
 

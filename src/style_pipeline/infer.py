@@ -13,10 +13,21 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import random
 from datetime import datetime
 from pathlib import Path
+
+from style_pipeline.manifest import append_jsonl, new_run_id, package_versions, sha256_file, sha256_text
+from style_pipeline.names import safe_filename_part
+from style_pipeline.storage import publish_bytes
+
+APP_DEFAULT_STEPS = 30
+APP_DEFAULT_GUIDANCE = 9.5
+APP_DEFAULT_WEIGHT = 1.0
+APP_DEFAULT_WIDTH = 1024
+APP_DEFAULT_HEIGHT = 1024
 
 
 def load_registry(path: Path, style_names: list[str]) -> dict[str, dict]:
@@ -54,17 +65,84 @@ def load_prompt_file(path: Path) -> list[dict]:
         line = raw.strip()
         if not line or line.startswith("//"):
             continue
-        item = json.loads(line)
-        if "text" not in item or "prompt_id" not in item:
-            raise ValueError(f"{path}:{line_number} needs prompt_id and text")
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path.name} line {line_number} is not valid JSON") from exc
+        if not isinstance(item, dict) or "text" not in item or "prompt_id" not in item:
+            raise ValueError(f"{path.name} line {line_number} needs prompt_id and text")
         prompts.append(item)
     if not prompts:
         raise ValueError(f"No prompts in {path}")
     return prompts
 
 
+def parse_optional_float(value: str | float | None) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    text = str(value).strip()
+    if text.lower() in {"", "unknown"}:
+        return None
+    return float(text)
+
+
+def resolve_float(cli_value: float | None, registry_value: str | None, default: float) -> float:
+    """CLI override, then the registry cell, then the application default."""
+    if cli_value is not None:
+        return float(cli_value)
+    parsed = parse_optional_float(registry_value)
+    if parsed is not None:
+        return parsed
+    return default
+
+
+def apply_trigger(prompt: str, trigger: str | None) -> str:
+    token = (trigger or "").strip()
+    if not token or token.lower() in {"none", "unknown"}:
+        return prompt
+    if token.lower() in prompt.lower():
+        return prompt
+    return f"{prompt}, {token}"
+
+
+def resolve_negative(cli_value: str | None, registry_value: str | None) -> str:
+    if cli_value is not None:
+        return cli_value
+    return registry_value or ""
+
+
+def resolve_job(style_name: str, row: dict, item: dict, args: argparse.Namespace, seed: int) -> dict:
+    prompt = apply_trigger(item["text"], row.get("default_trigger_word"))
+    return {
+        "style_name": style_name,
+        "safe_style": safe_filename_part(style_name, "styleName"),
+        "prompt_id": str(item["prompt_id"]),
+        "safe_prompt_id": safe_filename_part(item["prompt_id"], "prompt_id"),
+        "prompt": prompt,
+        "prompt_sha256": sha256_text(prompt),
+        "negative_prompt": resolve_negative(args.negative, row.get("default_negative_prompt")),
+        "steps": resolve_float(args.steps, row.get("default_inference_steps"), APP_DEFAULT_STEPS),
+        "guidance": resolve_float(args.guidance, row.get("default_guidance_scale"), APP_DEFAULT_GUIDANCE),
+        "weight": resolve_float(getattr(args, "weight", None), row.get("default_weight"), APP_DEFAULT_WEIGHT),
+        "width": args.width if args.width is not None else APP_DEFAULT_WIDTH,
+        "height": args.height if args.height is not None else APP_DEFAULT_HEIGHT,
+        "seed": seed,
+        "checkpoint": row.get("checkpointPath", ""),
+        "images": args.images_per_prompt,
+    }
+
+
 class LoRARunner:
-    def __init__(self, base_model: str, cache_dir: Path, device: str, styles: dict[str, dict]):
+    def __init__(
+        self,
+        base_model: str,
+        cache_dir: Path,
+        device: str,
+        styles: dict[str, dict],
+        revision: str | None = None,
+    ):
         import torch
         from diffusers import AutoencoderKL, EulerDiscreteScheduler, StableDiffusionXLPipeline
 
@@ -87,6 +165,8 @@ class LoRARunner:
         }
         if self.device == "cuda":
             model_kwargs["variant"] = "fp16"
+        if revision:
+            model_kwargs["revision"] = revision
         self.pipeline = StableDiffusionXLPipeline.from_pretrained(base_model, **model_kwargs).to(self.device)
         self.pipeline.scheduler = EulerDiscreteScheduler.from_config(
             self.pipeline.scheduler.config,
@@ -96,54 +176,25 @@ class LoRARunner:
             self.pipeline.load_lora_weights(config["checkpointPath"], adapter_name=name)
             print(f"Loaded {name}")
 
-    def generate(
-        self,
-        prompt: str,
-        style_name: str,
-        negative_prompt: str,
-        width: int,
-        height: int,
-        num_images: int,
-        steps: int,
-        guidance: float,
-        seed: int,
-    ):
+    def generate(self, job: dict):
         import torch
 
-        config = self.styles[style_name]
-        weight = _float_or(config.get("default_weight"), 1.0)
-        trigger = config.get("default_trigger_word", "")
-        if trigger and trigger.lower() not in {"none", "unknown"} and trigger not in prompt:
-            prompt = f"{prompt}, {trigger}"
-        if not negative_prompt:
-            negative_prompt = config.get("default_negative_prompt", "")
-
-        resolved_seed = seed if seed >= 0 else random.randint(0, 2_147_483_647)
-        generator = torch.Generator(device=self.device).manual_seed(resolved_seed)
-        self.pipeline.set_adapters([style_name], adapter_weights=[weight])
+        generator = torch.Generator(device=self.device).manual_seed(job["seed"])
+        self.pipeline.set_adapters([job["style_name"]], adapter_weights=[job["weight"]])
         print(
-            f"{style_name} weight={weight} steps={steps} guidance={guidance} "
-            f"seed={resolved_seed} trigger={trigger or '(none)'}"
+            f"{job['style_name']} weight={job['weight']} steps={job['steps']} "
+            f"guidance={job['guidance']} seed={job['seed']}"
         )
         return self.pipeline(
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            width=width,
-            height=height,
-            num_images_per_prompt=num_images,
-            guidance_scale=guidance,
+            prompt=job["prompt"],
+            negative_prompt=job["negative_prompt"],
+            width=job["width"],
+            height=job["height"],
+            num_images_per_prompt=job["images"],
+            guidance_scale=job["guidance"],
             generator=generator,
-            num_inference_steps=steps,
+            num_inference_steps=int(job["steps"]),
         )
-
-
-def _float_or(value: str | None, fallback: float) -> float:
-    try:
-        if value is None or str(value).strip().lower() in {"", "unknown"}:
-            return fallback
-        return float(value)
-    except (TypeError, ValueError):
-        return fallback
 
 
 def configure(parser: argparse.ArgumentParser) -> None:
@@ -154,39 +205,84 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--base-model", default="stabilityai/stable-diffusion-xl-base-1.0")
     parser.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "huggingface")
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--width", type=int, default=1024)
-    parser.add_argument("--height", type=int, default=1024)
-    parser.add_argument("--steps", type=int, default=30)
-    parser.add_argument("--guidance", type=float, default=9.5)
-    parser.add_argument("--negative", default="")
+    parser.add_argument("--width", type=int, default=APP_DEFAULT_WIDTH)
+    parser.add_argument("--height", type=int, default=APP_DEFAULT_HEIGHT)
+    parser.add_argument("--steps", type=int, default=None, help="Overrides the registry and the default of 30")
+    parser.add_argument("--guidance", type=float, default=None, help="Overrides the registry and the default of 9.5")
+    parser.add_argument("--weight", type=float, default=None, help="Overrides default_weight")
+    parser.add_argument("--negative", default=None, help="Overrides default_negative_prompt")
     parser.add_argument("--images-per-prompt", type=int, default=1)
     parser.add_argument("--seed", type=int, default=-1, help="Negative seed picks a new seed per image")
+    parser.add_argument("--revision", default=None, help="Model revision recorded in the manifest")
+    parser.add_argument("--manifest", type=Path, default=None, help="Defaults to OUT/manifest.jsonl")
 
 
-def run(args: argparse.Namespace) -> int:
+def plan_jobs(styles: dict[str, dict], prompts: list[dict], args: argparse.Namespace) -> list[dict]:
+    jobs = []
+    for style_name, row in styles.items():
+        for item in prompts:
+            seed = args.seed if args.seed is not None and args.seed >= 0 else random.randint(0, 2_147_483_647)
+            jobs.append(resolve_job(style_name, row, item, args, seed))
+    return jobs
+
+
+def output_name(job: dict, stamp: str, index: int) -> str:
+    suffix = f"_im{index}" if job["images"] > 1 else ""
+    return f"{job['safe_style']}_{job['safe_prompt_id']}_{stamp}{suffix}.png"
+
+
+def run(args: argparse.Namespace, runner_factory=None) -> int:
     styles = load_registry(args.registry, args.styles)
     prompts = load_prompt_file(args.prompts)
     args.out.mkdir(parents=True, exist_ok=True)
-    runner = LoRARunner(args.base_model, args.cache_dir, args.device, styles)
+    factory = runner_factory or LoRARunner
+    runner = factory(
+        args.base_model,
+        args.cache_dir,
+        args.device,
+        styles,
+        revision=getattr(args, "revision", None),
+    )
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    for style_name in styles:
-        for item in prompts:
-            result = runner.generate(
-                prompt=item["text"],
-                style_name=style_name,
-                negative_prompt=args.negative,
-                width=args.width,
-                height=args.height,
-                num_images=args.images_per_prompt,
-                steps=args.steps,
-                guidance=args.guidance,
-                seed=args.seed,
+    manifest = args.manifest or (args.out / "manifest.jsonl")
+    run_id = new_run_id()
+    versions = package_versions()
+    for job in plan_jobs(styles, prompts, args):
+        result = runner.generate(job)
+        checkpoint = Path(job["checkpoint"]) if job["checkpoint"] else None
+        for index, image in enumerate(result.images):
+            destination = args.out / output_name(job, stamp, index)
+            payload = io.BytesIO()
+            image.save(payload, format="PNG")
+            published = publish_bytes(destination, payload.getvalue())
+            append_jsonl(
+                manifest,
+                {
+                    "kind": "inference",
+                    "run_id": run_id,
+                    "backend": "diffusers-sdxl",
+                    "model": args.base_model,
+                    "revision": args.revision or "unspecified",
+                    "prompt_id": job["prompt_id"],
+                    "prompt_sha256": job["prompt_sha256"],
+                    "seed": job["seed"],
+                    "width": job["width"],
+                    "height": job["height"],
+                    "steps": job["steps"],
+                    "guidance": job["guidance"],
+                    "lora_weight": job["weight"],
+                    "checkpoint_sha256": sha256_file(checkpoint) if checkpoint else None,
+                    "package_versions": versions,
+                    "output_path": destination.name,
+                    "output_sha256": sha256_file(destination) if published else None,
+                    "retries": 0,
+                    "status": "complete" if published else "failed",
+                },
             )
-            for index, image in enumerate(result.images):
-                suffix = f"_im{index}" if args.images_per_prompt > 1 else ""
-                destination = args.out / f"{style_name}_{item['prompt_id']}_{stamp}{suffix}.png"
-                image.save(destination)
-                print(destination.name)
+            if not published:
+                print(f"Rejected invalid image {destination.name}")
+                return 1
+            print(destination.name)
     return 0
 
 

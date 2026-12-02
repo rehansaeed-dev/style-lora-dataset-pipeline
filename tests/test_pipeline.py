@@ -86,10 +86,13 @@ class CheckTests(unittest.TestCase):
 
 
 class JobTests(unittest.TestCase):
-    def test_resume_skips_an_existing_first_image(self):
+    def test_resume_skips_only_a_complete_prompt(self):
+        from PIL import Image
+
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
-            (output / "prompt1_img0.png").write_bytes(b"png")
+            for index in range(4):
+                Image.new("RGB", (2, 2), (index, 0, 0)).save(output / f"prompt1_img{index}.png")
             pending = pending_prompts([(1, "one"), (2, "two")], output, limit=None, overwrite=False)
             self.assertEqual(pending, [(2, "two")])
 
@@ -98,7 +101,9 @@ class JobTests(unittest.TestCase):
             folder = Path(temporary)
             prompts = folder / "prompts.txt"
             write_numbered_prompts(prompts, ["a cup on a table"])
-            code = midjourney_main(["--prompts", str(prompts), "--out", str(folder / "raw"), "--dry-run", "--limit", "1"])
+            code = midjourney_main(
+                ["--prompts", str(prompts), "--out", str(folder / "raw"), "--dry-run", "--limit", "1"]
+            )
             self.assertEqual(code, 0)
             self.assertFalse((folder / "raw").exists())
 

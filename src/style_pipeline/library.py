@@ -13,6 +13,28 @@ import re
 from pathlib import Path
 
 
+def duplicate_library_ids(path: Path) -> list[str]:
+    """Return duplicate entry ids. The messages do not include option text."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must be a JSON object")
+    seen: dict[str, str] = {}
+    problems: list[str] = []
+    for slot, entries in data.items():
+        if not isinstance(entries, list):
+            problems.append(f"Library slot {slot} is not a list")
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict) or not str(entry.get("id", "")).strip():
+                continue
+            ident = str(entry["id"]).strip()
+            if ident in seen:
+                problems.append(f"duplicate library id {ident}")
+            else:
+                seen[ident] = str(slot)
+    return problems
+
+
 def load_library(path: Path) -> dict[str, list[str]]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not data:

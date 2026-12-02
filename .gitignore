@@ -18,6 +18,21 @@ credentials.json
 *.bin
 *.ckpt
 *.zip
+*.part
+
+# Ignore the demo asset tree, then allow directories, README.md, and synthetic images.
+docs/assets/demo/**
+!docs/assets/demo/**/
+!docs/assets/demo/README.md
+!docs/assets/demo/**/README.md
+!docs/assets/demo/*.png
+!docs/assets/demo/*.jpg
+!docs/assets/demo/*.jpeg
+!docs/assets/demo/*.webp
+!docs/assets/demo/**/*.png
+!docs/assets/demo/**/*.jpg
+!docs/assets/demo/**/*.jpeg
+!docs/assets/demo/**/*.webp
 rawImages/
 trainImages/
 sampleImages/

@@ -1,4 +1,4 @@
-# Image backends. Prompt building, library import, and caption files need only Python 3.10+.
+# Runtime dependencies. Install the dev extra for Ruff: pip install -e ".[dev]"
 requests>=2.31
 Pillow>=10
 python-dotenv>=1.0

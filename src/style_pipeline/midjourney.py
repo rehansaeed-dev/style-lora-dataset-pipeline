@@ -1,10 +1,9 @@
-"""Send numbered prompts through Midjourney on Discord and split each 2x2 grid.
+"""Experimental Discord user-account client. Not a supported workflow.
 
-The dataset path saves prompt{N}_img0.png through prompt{N}_img3.png and does
-not upscale. Credentials come from the environment, never from source code.
-
-Discord's terms do not allow automating a user account. Use this client only
-where you are allowed to, or use the Legnext backend instead.
+Automating a Discord user account is against Discord's terms and is not
+recommended. The supported path is the Legnext API. This module remains for
+people who already have permission to drive their own account. Credentials
+come from the environment and are never written to manifests.
 """
 
 from __future__ import annotations
@@ -16,7 +15,8 @@ import re
 import time
 from pathlib import Path
 
-from style_pipeline.io_utils import load_env_file, load_numbered_prompts, pending_prompts, required_env
+from style_pipeline.batch import run_image_batch
+from style_pipeline.io_utils import load_env_file, load_numbered_prompts, required_env
 
 API_URL = "https://discord.com/api/v9"
 APPLICATION_ID = "936929561302675456"
@@ -36,7 +36,9 @@ class MidjourneyClient:
 
         response = self.client.get(f"{API_URL}/channels/{self.channel_id}", timeout=30)
         if response.status_code != 200:
-            raise RuntimeError(f"Discord channel lookup failed ({response.status_code}). Check the channel id and token.")
+            raise RuntimeError(
+                f"Discord channel lookup failed ({response.status_code}). Check the channel id and token."
+            )
         payload = response.json()
         if "guild_id" not in payload:
             raise RuntimeError("Discord did not return a guild for that channel.")
@@ -73,33 +75,26 @@ class MidjourneyClient:
         print("The grid did not finish in time.")
         return None
 
-    def save_grid(self, grid_url: str, output_dir: Path, prompt_number: int) -> list[Path]:
-        """Download a Midjourney 2x2 grid and crop it into four images."""
+    def grid_pngs(self, grid_url: str) -> list[bytes]:
+        """Download a 2x2 grid and return four PNG payloads. Nothing is saved yet."""
         image_module = _pillow()
         response = self.client.get(grid_url, timeout=60)
         response.raise_for_status()
         grid = image_module.open(io.BytesIO(response.content))
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        grid_path = output_dir / f"prompt{prompt_number}_grid.png"
-        grid.save(grid_path, format="PNG")
-
         gap = 2
         width, height = grid.size
         tile_width = (width - 3 * gap) // 2
         tile_height = (height - 3 * gap) // 2
-        saved: list[Path] = []
-        index = 0
+        payloads: list[bytes] = []
         for row in range(2):
             for column in range(2):
                 left = column * (tile_width + gap) + gap
                 upper = row * (tile_height + gap) + gap
                 tile = grid.crop((left, upper, left + tile_width, upper + tile_height))
-                path = output_dir / f"prompt{prompt_number}_img{index}.png"
-                tile.save(path, format="PNG")
-                saved.append(path)
-                index += 1
-        return saved
+                buffer = io.BytesIO()
+                tile.save(buffer, format="PNG")
+                payloads.append(buffer.getvalue())
+        return payloads
 
     def upscale(self, message: dict, index: int, attempts: int = 20) -> str | None:
         if not 0 <= index <= 3:
@@ -202,21 +197,25 @@ def configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--pause", type=float, default=5, help="Seconds to wait between prompts")
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Print the jobs without calling Discord")
+    parser.add_argument("--manifest", type=Path, default=None)
 
 
 def run(args: argparse.Namespace) -> int:
+    print("Discord user-account automation is experimental and not recommended.")
     prompts = load_numbered_prompts(args.prompts)
-    pending = pending_prompts(prompts, args.out, args.limit, args.overwrite)
     if args.dry_run:
-        for number, text in pending:
-            preview = text if len(text) <= 70 else text[:67] + "..."
-            print(f"{number}. {preview}")
-            print(f"  -> {args.out / f'prompt{number}_img0.png'} .. img3")
-        print(f"{len(pending)} prompt(s) would be sent")
-        return 0
-    if not pending:
-        print("Nothing to generate.")
-        return 0
+        return run_image_batch(
+            prompts,
+            args.out,
+            _unavailable,
+            backend="discord-experimental",
+            model="midjourney",
+            revision=args.model_version,
+            limit=args.limit,
+            overwrite=args.overwrite,
+            dry_run=True,
+            manifest_path=args.manifest,
+        )
 
     load_env_file(args.env_file)
     client = MidjourneyClient(
@@ -225,24 +224,30 @@ def run(args: argparse.Namespace) -> int:
         required_env("DISCORD_SESSION_ID"),
     )
     options = {"ar": args.aspect, "v": args.model_version}
-    failures = 0
-    for index, (number, text) in enumerate(pending, start=1):
-        print(f"[{index}/{len(pending)}] prompt {number}")
-        try:
-            result = client.generate(text, options)
-            if result is None or not result.get("grid_image_url"):
-                failures += 1
-                print(f"Prompt {number} did not return a grid")
-            else:
-                saved = client.save_grid(result["grid_image_url"], args.out, number)
-                print(f"Saved {len(saved)} images for prompt {number}")
-        except Exception as exc:
-            failures += 1
-            print(f"Prompt {number} failed: {exc}")
-        if index != len(pending):
-            time.sleep(args.pause)
-    print(f"Finished with {failures} failure(s)")
-    return 1 if failures else 0
+
+    def fetch(_number: int, text: str) -> tuple[list[bytes], dict]:
+        seed = random.randint(0, 4294967295)
+        result = client.generate(text, {**options, "seed": seed})
+        if result is None or not result.get("grid_image_url"):
+            raise RuntimeError("The grid was not returned")
+        return client.grid_pngs(result["grid_image_url"]), {"seed": seed}
+
+    return run_image_batch(
+        prompts,
+        args.out,
+        fetch,
+        backend="discord-experimental",
+        model="midjourney",
+        revision=args.model_version,
+        limit=args.limit,
+        overwrite=args.overwrite,
+        pause=args.pause,
+        manifest_path=args.manifest,
+    )
+
+
+def _unavailable(_number: int, _text: str) -> list[bytes]:
+    raise RuntimeError("dry-run does not fetch images")
 
 
 def _with_options(prompt: str, options: dict) -> str:
@@ -304,7 +309,9 @@ def _pillow():
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate a prompt file through Midjourney and split each grid.")
+    parser = argparse.ArgumentParser(
+        description="Experimental Discord client. Prefer the legnext command."
+    )
     configure(parser)
     return run(parser.parse_args(argv))
 
